@@ -1,6 +1,6 @@
 import json
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from parser.nlp import parse_message
@@ -12,7 +12,7 @@ from handlers.commands import (
     cmd_undo, cmd_redo, cmd_day, cmd_today, cmd_week, cmd_month,
     cmd_clients, cmd_owed, cmd_setremit, cmd_car, cmd_rest, cmd_morning,
     cmd_fuel, cmd_help, cmd_privacy, cmd_report, cmd_edit, cmd_clear,
-    cmd_summary, cmd_costs, cmd_delete, _parse_summary_date,
+    cmd_summary, cmd_costs, cmd_delete, cmd_remit_all, _parse_summary_date,
 )
 from utils.formatting import snapshot_to_hint
 
@@ -29,6 +29,7 @@ _EXACT_CMDS = {
     "owed": cmd_owed,
     "car": cmd_car,
     "rest": cmd_rest,
+    "remit all": cmd_remit_all,
     "help": cmd_help,
     "privacy": cmd_privacy,
     "fuel": cmd_fuel,
@@ -216,6 +217,10 @@ async def _confirm_remittance(update, ctx, parsed, currency, user_db_id):
     amount = parsed["amount"]
     date_str = parsed.get("date_str")
 
+    if date_str and " to " in date_str.lower():
+        await _confirm_remittance_range(update, ctx, amount, date_str, currency, user_db_id)
+        return
+
     target_date = date.today()
     date_label = None
     if date_str:
@@ -223,7 +228,7 @@ async def _confirm_remittance(update, ctx, parsed, currency, user_db_id):
         if not resolved:
             await update.message.reply_text(
                 f"Couldn't understand the date `{date_str}`.\n"
-                "Try: `remit 1050 yesterday` or `remit 1050 aug 8`",
+                "Try: `remit 1050 yesterday`, `remit 1050 aug 8`, or `remit 1050 aug 5 to aug 10`",
                 parse_mode="Markdown",
             )
             return
@@ -244,6 +249,56 @@ async def _confirm_remittance(update, ctx, parsed, currency, user_db_id):
         text,
         reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("✓ Save", callback_data="ct:remittance"),
+            InlineKeyboardButton("✗ Cancel", callback_data="cn:remittance"),
+        ]]),
+        parse_mode="Markdown",
+    )
+
+
+async def _confirm_remittance_range(update, ctx, amount: float, date_str: str, currency: str, user_db_id: int):
+    parts = date_str.lower().split(" to ", 1)
+    start_date = _parse_summary_date(parts[0].strip().split())
+    end_date = _parse_summary_date(parts[1].strip().split()) if len(parts) > 1 else None
+
+    if not start_date or not end_date:
+        await update.message.reply_text(
+            f"Couldn't parse the date range `{date_str}`.\n"
+            "Try: `remit 1050 aug 5 to aug 10`",
+            parse_mode="Markdown",
+        )
+        return
+
+    if end_date < start_date:
+        await update.message.reply_text("End date can't be before start date.")
+        return
+
+    today = date.today()
+    if end_date > today:
+        end_date = today
+
+    days = []
+    d = start_date
+    while d <= end_date:
+        days.append(d)
+        d += timedelta(days=1)
+
+    count = len(days)
+    total = count * amount
+    date_range = f"{start_date.strftime('%d %b')} → {end_date.strftime('%d %b %Y')}"
+
+    ctx.user_data["pending"] = json.dumps({
+        "type": "remittance_bulk",
+        "amount_per_day": amount,
+        "days": [str(d) for d in days],
+    })
+
+    await update.message.reply_text(
+        f"🏦 *Remittance — date range*\n\n"
+        f"Period: {date_range}\n"
+        f"Days: *{count}*  ·  Rate: *{format_currency(currency, amount)}/day*\n"
+        f"Total: *{format_currency(currency, total)}*",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("✓ Save", callback_data="ct:remittance_bulk"),
             InlineKeyboardButton("✗ Cancel", callback_data="cn:remittance"),
         ]]),
         parse_mode="Markdown",

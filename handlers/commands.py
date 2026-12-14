@@ -7,7 +7,7 @@ from telegram.ext import ContextTypes
 from services import users as user_svc
 from services import vehicles as vehicle_svc
 from services.trips import undo_last_action, redo_last_action, save_trip
-from services.remittance import mark_rest_day
+from services.remittance import mark_rest_day, get_owing_days, remit_days_bulk
 from services.report import build_report, build_year_report, parse_report_period
 from db.database import get_db
 from utils.formatting import format_currency, format_log_label
@@ -73,6 +73,13 @@ async def cmd_undo(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(
             f"↩️ Payment reversed: *{name}* — {cnt} trip(s) marked unpaid\n"
             f"({format_currency(currency, paid_total)} unconfirmed)",
+            parse_mode="Markdown",
+        )
+    elif atype == "remittance_bulk":
+        days_count = len(s.get("days", []))
+        total = s.get("total", 0.0)
+        await update.message.reply_text(
+            f"↩️ Bulk remittance removed: *{days_count}* day(s) — {format_currency(currency, total)}",
             parse_mode="Markdown",
         )
     else:
@@ -758,6 +765,52 @@ async def cmd_rest(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         )
 
 
+async def cmd_remit_all(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    uid = update.effective_user.id
+    db_user = await user_svc.get_user(uid)
+    if not db_user or not db_user["onboarded"]:
+        await update.message.reply_text("Please run /start first.")
+        return
+
+    vehicle = await vehicle_svc.get_active_vehicle(db_user["id"])
+    if not vehicle:
+        await update.message.reply_text("No vehicle found. Run /start to set up.")
+        return
+
+    owing_days, rate = await get_owing_days(vehicle["id"], db_user.get("log_cleared_at"))
+
+    if not owing_days:
+        await update.message.reply_text("No owing days — you're all caught up! ✅")
+        return
+
+    currency = db_user["currency"]
+    count = len(owing_days)
+    total = count * rate
+
+    if count == 1:
+        date_range = owing_days[0].strftime("%d %b %Y")
+    else:
+        date_range = f"{owing_days[0].strftime('%d %b')} → {owing_days[-1].strftime('%d %b %Y')}"
+
+    ctx.user_data["pending"] = json.dumps({
+        "type": "remittance_bulk",
+        "amount_per_day": rate,
+        "days": [str(d) for d in owing_days],
+    })
+
+    await update.message.reply_text(
+        f"🏦 *Remit all owing days*\n\n"
+        f"Period: {date_range}\n"
+        f"Days owing: *{count}*  ·  Rate: *{format_currency(currency, rate)}/day*\n"
+        f"Total: *{format_currency(currency, total)}*",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("✓ Save all", callback_data="ct:remittance_bulk"),
+            InlineKeyboardButton("✗ Cancel", callback_data="cn:trip"),
+        ]]),
+        parse_mode="Markdown",
+    )
+
+
 async def cmd_fuel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     db_user = await user_svc.get_user(uid)
@@ -1271,7 +1324,9 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         f"`fuel 2000 32l on aug 15` — fuel for a past day\n"
         f"`repair 600 bumper` — repair\n"
         f"`washing 120` — car wash\n"
-        f"`remit 1050` — remittance paid\n\n"
+        f"`remit 1050` — remittance paid today\n"
+        f"`remit 1050 aug 5 to aug 10` — remit a date range\n"
+        f"`remit all` — remit all owing days at current rate\n\n"
         f"*Commands (type with or without `/`):*\n"
         f"`day 3600` — log full day earnings\n"
         f"`undo` — remove last entry\n"

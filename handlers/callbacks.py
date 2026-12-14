@@ -9,6 +9,7 @@ from services.trips import (
     save_trip, update_trip, update_expense, update_remittance_entry, delete_entry,
 )
 from services.report import build_report, build_year_report, parse_report_period
+from services.remittance import remit_days_bulk
 from db.database import get_db
 from utils.formatting import format_currency, snapshot_to_hint, format_log_label
 
@@ -70,6 +71,17 @@ async def handle_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
             f"✅ {data['expense_type'].title()} saved — *{amt}*" + date_note,
             parse_mode="Markdown",
         )
+
+    elif entry_type == "remittance_bulk":
+        days = [date.fromisoformat(d) for d in data["days"]]
+        inserted = await remit_days_bulk(vehicle["id"], db_user["id"], days, data["amount_per_day"])
+        total = inserted * data["amount_per_day"]
+        skipped = len(days) - inserted
+        msg = f"✅ *{inserted}* day(s) remittance logged — *{format_currency(currency, total)}*"
+        if skipped > 0:
+            msg += f"\n({skipped} day(s) already logged — skipped)"
+        await q.edit_message_text(msg, parse_mode="Markdown")
+        return
 
     elif entry_type == "remittance":
         saved = await _save_remittance(db_user["id"], vehicle["id"], data)

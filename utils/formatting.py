@@ -60,4 +60,8 @@ def format_log_label(action_type: str, snapshot: dict, currency: str) -> str:
         if snapshot.get("status") == "REST":
             return "Rest day"
         return f"Remit {format_currency(currency, snapshot.get('amount', 0))}"
+    if action_type == "remittance_bulk":
+        days = len(snapshot.get("days", []))
+        total = snapshot.get("total", 0)
+        return f"Remit bulk: {days} day(s) — {format_currency(currency, total)}"
     return "Entry"

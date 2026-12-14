@@ -115,6 +115,12 @@ async def undo_last_action(user_id: int) -> dict | None:
                        WHERE id = $3""",
                     paid_total, trip_count_val, passenger_id,
                 )
+        elif log["action_type"] == "remittance_bulk":
+            record_ids = snapshot.get("record_ids", [])
+            if record_ids:
+                await db.execute(
+                    "DELETE FROM remittance_log WHERE id = ANY($1::int[])", record_ids
+                )
         else:
             sql = _DELETE_SQL.get(log["table_name"])
             if sql is None:
