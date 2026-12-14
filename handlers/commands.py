@@ -8,7 +8,7 @@ from services import users as user_svc
 from services import vehicles as vehicle_svc
 from services.trips import undo_last_action, redo_last_action, save_trip
 from services.remittance import mark_rest_day
-from services.report import build_report, parse_report_period
+from services.report import build_report, build_year_report, parse_report_period
 from db.database import get_db
 from utils.formatting import format_currency, format_log_label
 
@@ -1078,9 +1078,18 @@ async def cmd_report(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     InlineKeyboardButton("This month", callback_data="report:month"),
                     InlineKeyboardButton("Last month", callback_data="report:last_month"),
                 ],
+                [
+                    InlineKeyboardButton("This year", callback_data="report:year"),
+                    InlineKeyboardButton("Last year", callback_data="report:last_year"),
+                ],
             ]),
             parse_mode="Markdown",
         )
+        return
+
+    year = _parse_year(period_text)
+    if year is not None:
+        await _send_year_report(update.message, db_user, year)
         return
 
     parsed = parse_report_period(period_text)
@@ -1089,6 +1098,7 @@ async def cmd_report(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             "Couldn't understand that period. Try:\n"
             "`report today` · `report week` · `report last week`\n"
             "`report month` · `report last month`\n"
+            "`report year` · `report last year` · `report 2025`\n"
             "`report august` · `report aug 2025`\n"
             "`report aug 17 to 31` · `report from aug 17 to sep 5`",
             parse_mode="Markdown",
@@ -1096,6 +1106,28 @@ async def cmd_report(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     await _send_report(update.message, db_user, *parsed)
+
+
+async def _send_year_report(message, db_user: dict, year: int) -> None:
+    vehicle = await vehicle_svc.get_active_vehicle(db_user["id"])
+    if not vehicle:
+        await message.reply_text("No vehicle found. Run /start to set up.")
+        return
+
+    wait_msg = await message.reply_text(f"⏳ Building {year} annual report…")
+    excel_bytes, filename = await build_year_report(
+        db_user["id"], vehicle["id"], year,
+        db_user["currency"], cleared_at=db_user.get("log_cleared_at"),
+    )
+    doc = io.BytesIO(excel_bytes)
+    doc.name = filename
+    await message.reply_document(
+        doc,
+        caption=f"📊 *{year} Annual Report*",
+        parse_mode="Markdown",
+        filename=filename,
+    )
+    await wait_msg.delete()
 
 
 async def _send_report(message, db_user: dict, start, end, display_label: str, filename_label: str) -> None:
@@ -1266,6 +1298,7 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         f"`car` — vehicle & remittance settings\n"
         f"`report` — export Excel report\n"
         f"`report august` · `report last month` · `report last week`\n"
+        f"`report year` · `report last year` · `report 2025`\n"
         f"`privacy` — privacy info\n"
         f"`/deleteme` — delete your account\n",
         parse_mode="Markdown",
@@ -1341,6 +1374,20 @@ def _parse_summary_date(args: list) -> date | None:
             return date(today.year, today.month, int(parts[0]))
         except ValueError:
             return None
+    return None
+
+
+def _parse_year(text: str) -> int | None:
+    t = text.strip().lower()
+    today = date.today()
+    if t in ("year", "this year"):
+        return today.year
+    if t == "last year":
+        return today.year - 1
+    if t.isdigit() and len(t) == 4:
+        y = int(t)
+        if 2000 <= y <= today.year:
+            return y
     return None
 
 

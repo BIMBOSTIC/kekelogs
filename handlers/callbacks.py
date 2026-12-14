@@ -8,7 +8,7 @@ from services import vehicles as vehicle_svc
 from services.trips import (
     save_trip, update_trip, update_expense, update_remittance_entry, delete_entry,
 )
-from services.report import build_report, parse_report_period
+from services.report import build_report, build_year_report, parse_report_period
 from db.database import get_db
 from utils.formatting import format_currency, snapshot_to_hint, format_log_label
 
@@ -275,6 +275,29 @@ async def handle_report_select(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -
     vehicle = await vehicle_svc.get_active_vehicle(db_user["id"])
     if not vehicle:
         await q.edit_message_text("No vehicle found. Run /start to set up.")
+        return
+
+    today = date.today()
+    year = None
+    if period_key == "year":
+        year = today.year
+    elif period_key == "last year":
+        year = today.year - 1
+
+    if year is not None:
+        await q.edit_message_text(f"⏳ Building {year} annual report…")
+        excel_bytes, filename = await build_year_report(
+            db_user["id"], vehicle["id"], year,
+            db_user["currency"], cleared_at=db_user.get("log_cleared_at"),
+        )
+        doc = io.BytesIO(excel_bytes)
+        doc.name = filename
+        await q.message.reply_document(
+            doc,
+            caption=f"📊 *{year} Annual Report*",
+            parse_mode="Markdown",
+            filename=filename,
+        )
         return
 
     parsed = parse_report_period(period_key)
