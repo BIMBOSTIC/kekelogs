@@ -556,6 +556,109 @@ async def cmd_clients(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 
+async def cmd_clientreport(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    uid = update.effective_user.id
+    db_user = await user_svc.get_user(uid)
+    if not db_user or not db_user["onboarded"]:
+        await update.message.reply_text("Please run /start first.")
+        return
+
+    currency = db_user["currency"]
+    cleared = db_user.get("log_cleared_at")
+    args = ctx.args or []
+
+    start_date = end_date = None
+    period_label = "All time"
+
+    if args:
+        text = " ".join(args).lower().strip()
+        year = _parse_year(text)
+        if year is not None:
+            start_date = date(year, 1, 1)
+            end_date = date(year, 12, 31)
+            period_label = str(year)
+        elif text in ("month", "this month"):
+            today = date.today()
+            start_date = date(today.year, today.month, 1)
+            period_label = today.strftime("%B %Y")
+        elif text in ("week", "this week"):
+            start_date = date.today() - timedelta(days=6)
+            period_label = "Last 7 days"
+        else:
+            parts = text.split()
+            month_num = _MONTHS.get(parts[0])
+            if month_num:
+                yr = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() and len(parts[1]) == 4 else date.today().year
+                start_date = date(yr, month_num, 1)
+                end_date = date(yr, month_num + 1, 1) - timedelta(days=1) if month_num < 12 else date(yr, 12, 31)
+                period_label = date(yr, month_num, 1).strftime("%B %Y")
+            else:
+                await update.message.reply_text(
+                    "Usage: `clientreport` · `clientreport month` · `clientreport year`\n"
+                    "`clientreport aug` · `clientreport aug 2025` · `clientreport 2025`",
+                    parse_mode="Markdown",
+                )
+                return
+
+    async with get_db() as db:
+        rows = await db.fetch(
+            """SELECT p.display_name,
+                      COALESCE(SUM(CASE WHEN t.paid = 1 THEN t.amount ELSE 0 END), 0) AS paid_revenue,
+                      COALESCE(SUM(CASE WHEN t.paid = 0 THEN t.amount ELSE 0 END), 0) AS owed_revenue,
+                      COUNT(CASE WHEN t.paid = 1 THEN 1 END) AS paid_trips,
+                      COUNT(CASE WHEN t.paid = 0 THEN 1 END) AS owed_trips
+               FROM passengers p
+               JOIN trips t ON t.passenger_id = p.id
+                 AND ($2::timestamptz IS NULL OR t.occurred_at >= $2)
+                 AND ($3::date IS NULL OR DATE(t.occurred_at) >= $3)
+                 AND ($4::date IS NULL OR DATE(t.occurred_at) <= $4)
+               WHERE p.user_id = $1
+               GROUP BY p.id, p.display_name
+               HAVING COUNT(t.id) > 0
+               ORDER BY paid_revenue DESC""",
+            db_user["id"], cleared, start_date, end_date,
+        )
+
+    if not rows:
+        await update.message.reply_text(
+            f"No named clients found for {period_label}.\n"
+            "Add a name to a trip: `450 kyrenia mrs adama`",
+            parse_mode="Markdown",
+        )
+        return
+
+    total_revenue = sum(r["paid_revenue"] for r in rows)
+    total_owed = sum(r["owed_revenue"] for r in rows)
+    total_paid_trips = sum(r["paid_trips"] for r in rows)
+    total_owed_trips = sum(r["owed_trips"] for r in rows)
+    total_clients = len(rows)
+
+    display_rows = rows[:25]
+
+    lines = [f"👥 *Clients — {period_label}*  ({total_clients} clients)\n"]
+    for i, r in enumerate(display_rows, 1):
+        name = r["display_name"]
+        paid_rev = float(r["paid_revenue"])
+        owed_rev = float(r["owed_revenue"])
+        paid_trips = int(r["paid_trips"])
+        avg = paid_rev / paid_trips if paid_trips else 0.0
+        line = f"*{i}. {name}* — {format_currency(currency, paid_rev)}  ({paid_trips} trips · avg {format_currency(currency, avg)})"
+        lines.append(line)
+        if owed_rev > 0:
+            lines.append(f"   ⚠️ owes {format_currency(currency, owed_rev)} ({int(r['owed_trips'])} unpaid)")
+
+    if total_clients > 25:
+        lines.append(f"\n_...and {total_clients - 25} more. Use /report for full Excel export._")
+
+    lines.append("\n──────────────────")
+    lines.append(f"Total revenue: *{format_currency(currency, total_revenue)}*")
+    lines.append(f"Total trips:   *{total_paid_trips}*")
+    if total_owed > 0:
+        lines.append(f"Total owed:    *+{format_currency(currency, total_owed)}*  ({total_owed_trips} unpaid)")
+
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+
+
 async def cmd_owed(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     db_user = await user_svc.get_user(uid)
@@ -1348,7 +1451,9 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         f"`costs fuel week` — fuel expenses this week\n"
         f"`costs aug 15` — expenses on a specific date\n"
         f"`owed` — unpaid trips by client\n"
-        f"`clients` — top clients\n"
+        f"`clients` — top 10 clients\n"
+        f"`clientreport` — all clients with totals & trips\n"
+        f"`clientreport month` · `clientreport year` · `clientreport aug`\n"
         f"`setremit 1200` — update daily remittance rate\n"
         f"`car` — vehicle & remittance settings\n"
         f"`report` — export Excel report\n"

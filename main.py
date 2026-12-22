@@ -17,7 +17,7 @@ from handlers.callbacks import (
 )
 from handlers.commands import (
     cmd_undo, cmd_redo, cmd_day, cmd_today, cmd_week, cmd_month,
-    cmd_clients, cmd_owed, cmd_setremit, cmd_car, cmd_rest, cmd_morning,
+    cmd_clients, cmd_clientreport, cmd_owed, cmd_setremit, cmd_car, cmd_rest, cmd_morning,
     cmd_fuel, cmd_help, cmd_privacy, cmd_deleteme, cmd_report,
     cmd_edit, cmd_clear, cmd_summary, cmd_costs, cmd_delete,
 )
@@ -61,6 +61,7 @@ def main() -> None:
     app.add_handler(CommandHandler("week", cmd_week))
     app.add_handler(CommandHandler("month", cmd_month))
     app.add_handler(CommandHandler("clients", cmd_clients))
+    app.add_handler(CommandHandler("clientreport", cmd_clientreport))
     app.add_handler(CommandHandler("owed", cmd_owed))
     app.add_handler(CommandHandler("car", cmd_car))
     app.add_handler(CommandHandler("setremit", cmd_setremit))
